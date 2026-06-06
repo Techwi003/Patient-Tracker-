@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+  <meta name="theme-color" content="#0A2463"/>
+  <title>Patient Tracker</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; background: #F2F5FA; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(6px) } to { opacity:1; transform:translateY(0) } }
+    @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:0.4 } }
+    @keyframes spin { to { transform: rotate(360deg) } }
+    #splash {
+      position: fixed; inset: 0; background: linear-gradient(150deg,#0A2463,#1B4FBF,#006D5B);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 99999; transition: opacity 0.5s;
+    }
+    #splash.hide { opacity: 0; pointer-events: none; }
+    #splash-icon { font-size: 64px; margin-bottom: 16px; }
+    #splash-title { font-size: 28px; font-weight: 800; color: #fff; letter-spacing: 1px; }
+    #splash-sub { font-size: 13px; color: rgba(255,255,255,0.6); margin-top: 6px; }
+    #splash-spinner { width: 32px; height: 32px; border: 3px solid rgba(255,255,255,0.2);
+      border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; margin-top: 40px; }
+  </style>
+</head>
+<body>
+  <!-- Splash screen while Firebase loads -->
+  <div id="splash">
+    <div id="splash-icon">🏥</div>
+    <div id="splash-title">Patient Tracker</div>
+    <div id="splash-sub">Clinical Ward Management System</div>
+    <div id="splash-spinner"></div>
+  </div>
+
+  <div id="root"></div>
+
+  <!-- React -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel" data-type="module">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+
+/* ═══════════════════════════════════════════════════════════════
+   PATIENT TRACKER — Clinical Ward Management System
+   Firebase Realtime Database — Real-time multi-device sync
+═══════════════════════════════════════════════════════════════ */
+
+// ── Firebase Config ────────────────────────────────────────────
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCCuMaYRNLndCOzOkVcqP9goB2xeu36e1I",
+  authDomain: "patient-tracker-a7bd8.firebaseapp.com",
+  databaseURL: "https://patient-tracker-a7bd8-default-rtdb.firebaseio.com",
+  projectId: "patient-tracker-a7bd8",
+  storageBucket: "patient-tracker-a7bd8.firebasestorage.app",
+  messagingSenderId: "509665885473",
+  appId: "1:509665885473:web:883ef0bbc2df97d1a25260",
+};
+
+// ── Firebase SDK + Auth (loaded via CDN) ──────────────────────
+let _db = null;
+let _auth = null;
+let _fbReady = false;
+const _fbCallbacks = [];
+
+function onFirebaseReady(cb) {
+  if (_fbReady) { cb(_db, _auth); return; }
+  _fbCallbacks.push(cb);
+}
+
+(async () => {
+  try {
+    const { initializeApp } = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js");
+    const { getDatabase, ref, set, get, onValue, remove } =
+      await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js");
+    const { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+            signOut, onAuthStateChanged } =
+      await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js");
+    const app = initializeApp(FIREBASE_CONFIG);
+    _db   = { db: getDatabase(app), ref, set, get, onValue, remove };
+    _auth = { auth: getAuth(app), createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged };
+    _fbReady = true;
+    _fbCallbacks.forEach(cb => cb(_db, _auth));
+  } catch (e) {
+    console.warn("Firebase init failed, using localStorage fallback:", e);
+    _fbReady = true;
+    _fbCallbacks.forEach(cb => cb(null, null));
+  }
+})();
+
+// ── Firebase Auth helpers ──────────────────────────────────────
+// Each team shares one email account: userId@patienttracker.app
+// This way Firebase Auth enforces real authentication
+function userToEmail(userId) {
+  return userId.trim().toLowerCase() + "@patienttracker.internal";
+}
+
+async function fbAuthSignUp(userId, password) {
+  return new Promise((resolve, reject) => {
+    onFirebaseReady(async (db, auth) => {
+      if (!auth) { reject(new Error("Auth unavailable")); return; }
+      try {
+        const cred = await auth.createUserWithEmailAndPassword(
+          auth.auth, userToEmail(userId), password
+        );
+        resolve(cred.user);
+      } catch(e) { reject(e); }
+    });
+  });
+}
+
+async function fbAuthSignIn(userId, password) {
+  return new Promise((resolve, reject) => {
+    onFirebaseReady(async (db, auth) => {
+      if (!auth) { reject(new Error("Auth unavailable")); return; }
+      try {
+        const cred = await auth.signInWithEmailAndPassword(
+          auth.auth, userToEmail(userId), password
+        );
+        resolve(cred.user);
+      } catch(e) { reject(e); }
+    });
+  });
+}
+
+async function fbAuthSignOut() {
+  return new Promise(resolve => {
+    onFirebaseReady(async (db, auth) => {
+      if (!auth) { resolve(); return; }
+      try { await auth.signOut(auth.auth); } catch {}
+      resolve();
+    });
+  });
+}
+
+// ── Firebase DB helpers ────────────────────────────────────────
+async function fbSet(path, value) {
+  return new Promise(resolve => onFirebaseReady(async fb => {
+    if (!fb) { lsSet(path, value); resolve(); return; }
+    try { await fb.set(fb.ref(fb.db, path), value); resolve(); }
+    catch(e) { console.warn("fbSet error:", e); lsSet(path, value); resolve(); }
+  }));
+}
+
+async function fbGet(path) {
+  return new Promise(resolve => onFirebaseReady(async fb => {
+    if (!fb) { resolve(lsGet(path)); return; }
+    try {
+      const snap = await fb.get(fb.ref(fb.db, path));
+      resolve(snap.exists() ? snap.val() : null);
+    } catch(e) { resolve(lsGet(path)); }
+  }));
+}
+
+function fbListen(path, cb) {
+  let unsub = () => {};
+  onFirebaseReady(fb => {
+    if (!fb) return;
+    try {
+      const unsubFn = fb.onValue(fb.ref(fb.db, path), snap => {
+        cb(snap.exists() ? snap.val() : null);
+      });
+      unsub = unsubFn;
+    } catch(e) {}
+  });
+  return () => unsub();
+}
+
+async function fbRemove(path) {
+  return new Promise(resolve => onFirebaseReady(async fb => {
+    if (!fb) { lsDel(path); resolve(); return; }
+    try { await fb.remove(fb.ref(fb.db, path)); resolve(); }
+    catch(e) { lsDel(path); resolve(); }
+  }));
+}
+
+// ── localStorage fallback ──────────────────────────────────────
+const lsGet = k => { try { return JSON.parse(localStorage.getItem("pt_"+k)); } catch { return null; } };
+const lsSet = (k,v) => { try { localStorage.setItem("pt_"+k, JSON.stringify(v)); } catch {} };
+const lsDel = k => localStorage.removeItem("pt_"+k);
+
+// ── Fonts ──────────────────────────────────────────────────────
+const FONT_URL = "https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap";
+
+// ── Colors ─────────────────────────────────────────────────────
+const C = {
+  primary:"#0A2463", primaryMid:"#1B4FBF", primaryLight:"#E8EFF9",
+  accent:"#006D5B", accentLight:"#E6F4F1",
+  bg:"#F2F5FA", card:"#FFFFFF",
+  txt:"#0D1B2A", txtMid:"#4A5568", txtLight:"#94A3B8",
+  border:"#DDE3ED", borderDark:"#B0BEC5",
+  stable:"#1B6E35", stableBg:"#EAF5ED", stableBd:"#A8D5B5",
+  guarded:"#B45309", guardedBg:"#FFF7E6", guardedBd:"#FCD38A",
+  critical:"#B91C1C", criticalBg:"#FEF2F2", criticalBd:"#FCA5A5",
+  deceased:"#374151", deceasedBg:"#F3F4F6", deceasedBd:"#9CA3AF",
+  red:"#B91C1C", redBg:"#FEF2F2",
+  shadow:"0 1px 6px rgba(10,36,99,0.08)",
+  shadowMd:"0 4px 18px rgba(10,36,99,0.13)",
+  shadowLg:"0 8px 32px rgba(10,36,99,0.18)",
+};
+
+const STATUS = {
+  stable:    {label:"Stable",     color:C.stable,    bg:C.stableBg,    bd:C.stableBd},
+  guarded:   {label:"Guarded",    color:C.guarded,   bg:C.guardedBg,   bd:C.guardedBd},
+  critical:  {label:"Critical",   color:C.critical,  bg:C.criticalBg,  bd:C.criticalBd},
+  discharged:{label:"Discharged", color:C.deceased,  bg:C.deceasedBg,  bd:C.deceasedBd},
+};
+
+// ── Utils ──────────────────────────────────────────────────────
+const uid = () => Date.now().toString(36) + Math.random().toString(36).substr(2,5);
+const fmtDT = () => new Date().toLocaleString("en-IN",{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
+const fmtD  = () => new Date().toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"});
+const fmtT  = () => new Date().toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"});
+
+// ── Data Access (Firebase Realtime DB + localStorage cache) ──────
+const getUsers    = () => lsGet("users")    || {};
+const saveUsers   = async v => { lsSet("users",v);    await fbSet("users", v); };
+const getWards    = () => lsGet("wards")    || {};
+const saveWards   = async v => { lsSet("wards",v);    await fbSet("wards", v); };
+const getPatients = () => lsGet("patients") || {};
+const savePatients= async v => { lsSet("patients",v); await fbSet("patients", v); };
+const getSession  = () => lsGet("session");
+const saveSession = v => lsSet("session", v);
+const clearSession= () => lsDel("session");
+
+// ── Micro Components ────────────────────────────────────────────
+const Divider = ({my=12}) => <div style={{height:1,background:C.border,margin:`${my}px 0`}}/>;
+
+function StatusBadge({status, onClick, small}) {
+  const s = STATUS[status] || STATUS.stable;
+  return (
+    <span onClick={onClick} style={{
+      background:s.bg, color:s.color, border:`1px solid ${s.bd}`,
+      borderRadius:20, padding:small?"2px 8px":"3px 12px",
+      fontSize:small?10:11, fontWeight:700, cursor:onClick?"pointer":"default",
+      whiteSpace:"nowrap", letterSpacing:0.3,
+    }}>{s.label}</span>
+  );
+}
+
+function Pill({label, color=C.primary, bg=C.primaryLight}) {
+  return <span style={{background:bg,color,borderRadius:12,padding:"2px 10px",fontSize:11,fontWeight:700}}>{label}</span>;
+}
+
+function Btn({label, onClick, color=C.primary, textColor="#fff", small, full, outline, disabled, danger, icon, loading}) {
+  const bg = danger ? C.red : outline ? "transparent" : color;
+  const tc = outline ? (danger ? C.red : color) : textColor;
+  return (
+    <button onClick={onClick} disabled={disabled||loading} style={{
+      background:bg, color:tc, border:outline?`1.5px solid ${danger?C.red:color}`:"none",
+      borderRadius:9, padding:small?"7px 14px":"12px 20px",
+      fontSize:small?12:14, fontWeight:700, cursor:(disabled||loading)?"not-allowed":"pointer",
+      width:full?"100%":"auto", opacity:(disabled||loading)?0.6:1,
+      display:"flex", alignItems:"center", gap:6, justifyContent:"center",
+      transition:"opacity 0.15s",fontFamily:"inherit",
+    }}>
+      {icon && <span>{icon}</span>}
+      {loading ? "Please wait…" : label}
+    </button>
+  );
+}
+
+function Card({children, style, onClick, accent}) {
+  return (
+    <div onClick={onClick} style={{
+      background:C.card, borderRadius:14, padding:16,
+      boxShadow:C.shadow, border:`1px solid ${C.border}`,
+      borderLeft:accent?`4px solid ${accent}`:undefined,
+      cursor:onClick?"pointer":"default",
+      transition:"box-shadow 0.15s, transform 0.1s",
+      ...style,
+    }}>{children}</div>
+  );
+}
+
+function SectionLabel({text, action, actionLabel}) {
+  return (
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+      <div style={{fontSize:11,fontWeight:700,color:C.txtLight,letterSpacing:1,textTransform:"uppercase"}}>{text}</div>
+      {action && <button onClick={action} style={{background:C.primaryLight,color:C.primary,border:"none",borderRadius:6,padding:"4px 10px",fontSize:11,fontWeight:700,cursor:"pointer"}}>+ {actionLabel||"Add"}</button>}
+    </div>
+  );
+}
+
+// Auto-expanding textarea
+function AutoTextarea({value, onChange, placeholder, minRows=2, style}) {
+  const ref = useRef();
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.style.height = "auto";
+      ref.current.style.height = ref.current.scrollHeight + "px";
+    }
+  }, [value]);
+  return (
+    <textarea ref={ref} value={value||""} onChange={e=>onChange(e.target.value)} placeholder={placeholder} rows={minRows}
+      style={{width:"100%",border:`1.5px solid ${C.border}`,borderRadius:9,padding:"9px 11px",
+        fontSize:14,outline:"none",resize:"none",fontFamily:"inherit",lineHeight:1.6,
+        boxSizing:"border-box",overflow:"hidden",color:C.txt,background:"#FAFBFD",
+        transition:"border-color 0.15s",...style,}}
+      onFocus={e=>{e.target.style.borderColor=C.primaryMid;e.target.style.background="#fff"}}
+      onBlur={e=>{e.target.style.borderColor=C.border;e.target.style.background="#FAFBFD"}}
+    />
+  );
+}
+
+// Inline editable field (tap to edit)
+function InlineEdit({value, onChange, placeholder="Tap to edit", style, textStyle, multiline}) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(value||"");
+  const ref = useRef();
+  useEffect(()=>{setVal(value||"")},[value]);
+  useEffect(()=>{if(editing && ref.current) ref.current.focus()},[editing]);
+  const commit = () => { setEditing(false); onChange(val); };
+  const Tag = multiline ? "textarea" : "input";
+  return editing ? (
+    <Tag ref={ref} value={val} onChange={e=>setVal(e.target.value)}
+      onBlur={commit} onKeyDown={e=>{if(e.key==="Enter"&&!multiline){commit();}}}
+      style={{...style,border:`1.5px solid ${C.primaryMid}`,borderRadius:6,padding:"3px 7px",
+        outline:"none",fontFamily:"inherit",background:"#fff",width:"100%",
+        boxSizing:"border-box",fontSize:textStyle?.fontSize||14,fontWeight:textStyle?.fontWeight,
+        resize:multiline?"vertical":"none",...textStyle}}
+    />
+  ) : (
+    <span onClick={e=>{e.stopPropagation();setEditing(true);}} style={{
+      cursor:"text",display:"inline-block",minWidth:40,padding:"2px 4px",
+      borderRadius:4,borderBottom:`1px dashed ${C.borderDark}`,
+      color:val?C.txt:C.txtLight,fontStyle:val?"normal":"italic",
+      ...textStyle,
+    }}>{val||placeholder}</span>
+  );
+}
+
+// ── Toast ──────────────────────────────────────────────────────
+function Toast({msg, type}) {
+  return (
+    <div style={{
+      position:"fixed", bottom:70, left:"50%", transform:"translateX(-50%)",
+      background:type==="error"?C.red:"#1E293B",
+      color:"#fff", padding:"10px 20px", borderRadius:10, zIndex:9999,
+      fontSize:13, fontWeight:600, boxShadow:C.shadowMd, maxWidth:300, textAlign:"center",
+      animation:"fadeIn 0.2s ease",
+    }}>{msg}</div>
+  );
+}
+
+// ── Delete Confirm Modal ────────────────────────────────────────
+function DeleteModal({title, onConfirm, onClose}) {
+  const [step, setStep] = useState(1);
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.6)",zIndex:3000,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:C.card,borderRadius:18,padding:24,width:"100%",maxWidth:320,boxShadow:C.shadowLg}}>
+        <div style={{fontSize:20,fontWeight:800,color:C.red,marginBottom:8}}>
+          {step===1?"⚠️ Delete?":"🗑️ Final Confirmation"}
+        </div>
+        <div style={{fontSize:14,color:C.txtMid,lineHeight:1.7,marginBottom:20}}>
+          {step===1
+            ? <>Are you sure you want to delete <strong>"{title}"</strong>?</>
+            : <>This is <strong>permanent</strong> and cannot be undone. All associated data will be lost. Delete <strong>"{title}"</strong> forever?</>
+          }
+        </div>
+        <div style={{display:"flex",gap:10}}>
+          <button onClick={onClose} style={{flex:1,padding:11,background:C.bg,border:"none",borderRadius:9,fontSize:14,fontWeight:600,cursor:"pointer",color:C.txtMid}}>Cancel</button>
+          <button onClick={()=>step===1?setStep(2):(onConfirm(),onClose())}
+            style={{flex:1,padding:11,background:C.red,border:"none",borderRadius:9,fontSize:14,fontWeight:700,cursor:"pointer",color:"#fff"}}>
+            {step===1?"Delete":"Yes, Delete Forever"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Status Picker Modal ────────────────────────────────────────
+function StatusPicker({current, onChange, onClose}) {
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:3000,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:C.card,borderRadius:18,padding:24,width:"100%",maxWidth:300,boxShadow:C.shadowLg}}>
+        <div style={{fontSize:16,fontWeight:800,color:C.txt,marginBottom:16}}>Clinical Status</div>
+        {Object.entries(STATUS).map(([key,val])=>(
+          <button key={key} onClick={()=>{onChange(key);onClose();}} style={{
+            width:"100%",display:"flex",alignItems:"center",gap:12,
+            padding:"12px 14px",marginBottom:8,borderRadius:10,cursor:"pointer",
+            background:current===key?val.bg:"#FAFBFD",
+            border:`1.5px solid ${current===key?val.bd:C.border}`,
+            fontFamily:"inherit",
+          }}>
+            <div style={{width:12,height:12,borderRadius:"50%",background:val.color,flexShrink:0}}/>
+            <span style={{fontSize:15,fontWeight:700,color:val.color}}>{val.label}</span>
+            {current===key && <span style={{marginLeft:"auto",fontSize:16}}>✓</span>}
+          </button>
+        ))}
+        <button onClick={onClose} style={{width:"100%",padding:11,background:C.bg,border:"none",borderRadius:9,fontSize:14,cursor:"pointer",color:C.txtMid,fontFamily:"inherit",fontWeight:600,marginTop:4}}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Vitals Modal ───────────────────────────────────────────────
+function VitalsModal({pt, onSave, onClose}) {
+  const [v, setV] = useState(pt.vitals || {});
+  const FIELDS = [
+    {k:"pr",    label:"PR",      unit:"bpm",    ph:"88"},
+    {k:"bp",    label:"BP",      unit:"mmHg",   ph:"120/80"},
+    {k:"rr",    label:"RR",      unit:"cpm",    ph:"18"},
+    {k:"spo2",  label:"SpO₂",    unit:"%",      ph:"98"},
+    {k:"cbg",   label:"CBG",     unit:"mg/dL",  ph:"120"},
+    {k:"cbgFreq",label:"CBG Freq",unit:"",      ph:"6PM"},
+    {k:"input", label:"Input",   unit:"mL",     ph:"1500"},
+    {k:"output",label:"Output",  unit:"mL",     ph:"1200"},
+  ];
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.6)",zIndex:2000,display:"flex",alignItems:"flex-end",justifyContent:"center"}}
+      onClick={e=>{if(e.target===e.currentTarget)onClose()}}>
+      <div style={{background:C.card,borderRadius:"20px 20px 0 0",padding:"20px 16px 32px",width:"100%",maxWidth:480,maxHeight:"85vh",overflowY:"auto",boxShadow:C.shadowLg}}>
+        <div style={{width:40,height:4,background:C.border,borderRadius:2,margin:"0 auto 16px"}}/>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+          <div style={{fontSize:17,fontWeight:800,color:C.primary}}>📊 Vitals</div>
+          <button onClick={onClose} style={{background:C.bg,border:"none",borderRadius:8,padding:"6px 12px",cursor:"pointer",color:C.txtMid,fontSize:14,fontFamily:"inherit"}}>✕ Close</button>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+          {FIELDS.map(f=>(
+            <div key={f.k}>
+              <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:5,textTransform:"uppercase",letterSpacing:0.5}}>
+                {f.label}{f.unit&&<span style={{fontWeight:400}}> ({f.unit})</span>}
+              </div>
+              <input value={v[f.k]||""} onChange={e=>setV(x=>({...x,[f.k]:e.target.value}))} placeholder={f.ph}
+                style={{width:"100%",border:`1.5px solid ${C.border}`,borderRadius:8,padding:"9px 11px",
+                  fontSize:15,outline:"none",boxSizing:"border-box",fontFamily:"inherit",color:C.txt}}
+                onFocus={e=>e.target.style.borderColor=C.primaryMid}
+                onBlur={e=>e.target.style.borderColor=C.border}
+              />
+            </div>
+          ))}
+        </div>
+        <div style={{marginBottom:14}}>
+          <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:5,textTransform:"uppercase",letterSpacing:0.5}}>Supports</div>
+          <input value={v.supports||""} onChange={e=>setV(x=>({...x,supports:e.target.value}))} placeholder="O2, IV fluids, vasopressors..."
+            style={{width:"100%",border:`1.5px solid ${C.border}`,borderRadius:8,padding:"9px 11px",fontSize:14,outline:"none",boxSizing:"border-box",fontFamily:"inherit",color:C.txt}}
+            onFocus={e=>e.target.style.borderColor=C.primaryMid}
+            onBlur={e=>e.target.style.borderColor=C.border}
+          />
+        </div>
+        {pt.vitals?.updatedAt && <div style={{fontSize:11,color:C.txtLight,marginBottom:12}}>Last updated: {pt.vitals.updatedAt}</div>}
+        <Btn label="Save Vitals" onClick={()=>onSave({...v,updatedAt:fmtDT()})} full color={C.primary}/>
+      </div>
+    </div>
+  );
+}
+
+// ── Header ─────────────────────────────────────────────────────
+function Header({title, onBack, onMenu, onUserMenu, isHome}) {
+  return (
+    <div style={{
+      position:"fixed",top:0,left:"50%",transform:"translateX(-50%)",
+      width:"100%",maxWidth:480,zIndex:1000,
+      background:C.primary,height:54,
+      display:"flex",alignItems:"center",padding:"0 14px",
+      boxShadow:"0 2px 12px rgba(10,36,99,0.25)",boxSizing:"border-box",
+    }}>
+      {!isHome
+        ? <button onClick={onBack} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",width:34,height:34,borderRadius:"50%",cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",marginRight:10,flexShrink:0}}>←</button>
+        : <span style={{fontSize:22,marginRight:10}}>🏥</span>
+      }
+      <div style={{flex:1,fontSize:15,fontWeight:700,color:"#fff",letterSpacing:0.3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{title}</div>
+      <div style={{display:"flex",gap:6,alignItems:"center"}}>
+        <button onClick={onUserMenu} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",width:34,height:34,borderRadius:"50%",cursor:"pointer",fontSize:15,display:"flex",alignItems:"center",justifyContent:"center"}}>👤</button>
+        <button onClick={onMenu} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",width:34,height:34,borderRadius:"50%",cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center"}}>≡</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Hamburger Menu ─────────────────────────────────────────────
+function HamburgerMenu({onNavigate, onClose, isAdmin}) {
+  const items = [
+    {icon:"🏠",label:"Home",    screen:isAdmin?"adminDash":"home"},
+    {icon:"🏥",label:"Ward Matrix",screen:"wardMatrix"},
+    {icon:"ℹ️",label:"About",  screen:"about"},
+  ];
+  return (
+    <>
+      <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:1001}}/>
+      <div style={{position:"fixed",top:54,right:0,width:210,background:C.card,borderRadius:"0 0 0 14px",boxShadow:C.shadowLg,zIndex:1002,overflow:"hidden",maxWidth:480}}>
+        {items.map(it=>(
+          <button key={it.screen} onClick={()=>{onNavigate(it.screen);onClose();}} style={{
+            display:"flex",alignItems:"center",gap:12,width:"100%",padding:"14px 18px",
+            background:"none",border:"none",borderBottom:`1px solid ${C.border}`,
+            textAlign:"left",fontSize:14,color:C.txt,cursor:"pointer",fontFamily:"inherit",fontWeight:500,
+          }}>
+            <span style={{fontSize:18}}>{it.icon}</span>{it.label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ── User Menu ──────────────────────────────────────────────────
+function UserMenu({user, onClose, onLogout}) {
+  return (
+    <>
+      <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:1001}}/>
+      <div style={{position:"fixed",top:54,right:0,width:220,background:C.card,borderRadius:"0 0 0 14px",boxShadow:C.shadowLg,zIndex:1002,padding:16,maxWidth:480}}>
+        <div style={{fontSize:12,color:C.txtLight,marginBottom:4}}>Logged in as</div>
+        <div style={{fontSize:16,fontWeight:800,color:C.primary,marginBottom:6}}>@{user?.displayId||user?.userId}</div>
+        {user?.isAdmin && <Pill label="ADMIN" color={C.primary} bg={C.primaryLight}/>}
+        <Divider my={12}/>
+        <button onClick={onLogout} style={{width:"100%",padding:10,background:C.redBg,border:"none",borderRadius:9,fontSize:14,fontWeight:700,cursor:"pointer",color:C.red,fontFamily:"inherit"}}>
+          Sign Out
+        </button>
+      </div>
+    </>
+  );
+}
+
+// ── Bottom Bar ─────────────────────────────────────────────────
+function BottomBar() {
+  return (
+    <div style={{
+      position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",
+      width:"100%",maxWidth:480,height:52,
+      background:C.card,borderTop:`1px solid ${C.border}`,
+      display:"flex",alignItems:"center",justifyContent:"center",
+      zIndex:900,boxSizing:"border-box",
+    }}>
+      <div style={{width:"68%",height:34,background:C.bg,border:`1px dashed ${C.borderDark}`,borderRadius:7,display:"flex",alignItems:"center",justifyContent:"center"}}>
+        <span style={{color:C.txtLight,fontSize:11,letterSpacing:0.5}}>Advertisement</span>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   SCREENS
+═══════════════════════════════════════════════════════════════ */
+
+// ── Login Screen ───────────────────────────────────────────────
+function LoginScreen({onLogin, showToast}) {
+  const [tab, setTab] = useState("login");
+  const [userId, setUserId] = useState("");
+  const [pw, setPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const doLogin = async () => {
+    if(!userId.trim()||!pw){showToast("Enter User ID and password","error");return;}
+    setLoading(true);
+    try {
+      // 1. Sign in with Firebase Auth (real authentication)
+      await fbAuthSignIn(userId.trim(), pw);
+      // 2. Pull latest data from Firebase
+      const fbUsers = await fbGet("users");
+      if(fbUsers) lsSet("users", fbUsers);
+      const fbWards = await fbGet("wards");
+      if(fbWards) lsSet("wards", fbWards);
+      const fbPts = await fbGet("patients");
+      if(fbPts) lsSet("patients", fbPts);
+      // 3. Get app-level user profile
+      const users=getUsers();
+      const u=users[userId.trim().toLowerCase()];
+      if(!u){showToast("User ID not found","error");setLoading(false);return;}
+      const session={...u,loginTime:fmtDT()};
+      saveSession(session);
+      onLogin(session);
+    } catch(e) {
+      const msg = e.code==="auth/user-not-found"?"User ID not found":
+                  e.code==="auth/wrong-password"||e.code==="auth/invalid-credential"?"Wrong password":
+                  e.code==="auth/too-many-requests"?"Too many attempts. Try later.":
+                  "Login failed. Check credentials.";
+      showToast(msg,"error");
+    }
+    setLoading(false);
+  };
+
+  const doSignup = async () => {
+    if(userId.trim().length<3){showToast("User ID must be 3+ characters","error");return;}
+    if(!/^[a-zA-Z0-9_]+$/.test(userId)){showToast("Only letters, numbers, underscore","error");return;}
+    if(pw.length<6){showToast("Password must be 6+ characters","error");return;}
+    if(pw!==confirmPw){showToast("Passwords do not match","error");return;}
+    setLoading(true);
+    try {
+      const fbUsers = await fbGet("users");
+      if(fbUsers) lsSet("users", fbUsers);
+      const users=getUsers();
+      const key=userId.trim().toLowerCase();
+      if(users[key]){showToast("User ID already taken","error");setLoading(false);return;}
+      await fbAuthSignUp(key, pw);
+      const isAdmin=Object.keys(users).length===0;
+      const newUser={userId:key,displayId:userId.trim(),isAdmin,createdAt:fmtDT()};
+      await saveUsers({...users,[key]:newUser});
+      const session={...newUser,loginTime:fmtDT()};
+      saveSession(session);
+      onLogin(session);
+      showToast(isAdmin?"Admin account created! 🎉":"Account created!");
+    } catch(e) {
+      const msg = e.code==="auth/email-already-in-use"?"User ID already taken":
+                  e.code==="auth/weak-password"?"Password too weak (min 6 chars)":
+                  "Signup failed: "+e.message;
+      showToast(msg,"error");
+    }
+    setLoading(false);
+  };
+
+  const inp = {
+    width:"100%",border:`1.5px solid ${C.border}`,borderRadius:10,
+    padding:"12px 14px",fontSize:15,outline:"none",
+    boxSizing:"border-box",color:C.txt,fontFamily:"inherit",
+  };
+
+  return (
+    <div style={{minHeight:"100vh",background:`linear-gradient(150deg,${C.primary} 0%,${C.primaryMid} 50%,${C.accent} 100%)`,
+      display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
+      <div style={{textAlign:"center",marginBottom:32}}>
+        <div style={{fontSize:60,marginBottom:8}}>🏥</div>
+        <div style={{fontSize:28,fontWeight:800,color:"#fff",letterSpacing:0.5,fontFamily:"DM Serif Display, serif"}}>Patient Tracker</div>
+        <div style={{fontSize:13,color:"rgba(255,255,255,0.7)",marginTop:4}}>Clinical Ward Management System</div>
+      </div>
+      <div style={{background:C.card,borderRadius:20,padding:24,width:"100%",maxWidth:380,boxShadow:C.shadowLg}}>
+        <div style={{display:"flex",background:C.bg,borderRadius:10,padding:4,marginBottom:22}}>
+          {["login","signup"].map(t=>(
+            <button key={t} onClick={()=>setTab(t)} style={{flex:1,padding:10,borderRadius:8,border:"none",cursor:"pointer",
+              background:tab===t?C.primary:"transparent",color:tab===t?"#fff":C.txtMid,
+              fontSize:14,fontWeight:700,fontFamily:"inherit",transition:"all 0.2s"}}>
+              {t==="login"?"Login":"Sign Up"}
+            </button>
+          ))}
+        </div>
+        <div style={{marginBottom:14}}>
+          <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:6,textTransform:"uppercase",letterSpacing:0.5}}>User ID</div>
+          <input value={userId} onChange={e=>setUserId(e.target.value)} placeholder="Enter your User ID"
+            autoCapitalize="none" style={inp}
+            onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}/>
+        </div>
+        <div style={{marginBottom:tab==="signup"?14:22,position:"relative"}}>
+          <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:6,textTransform:"uppercase",letterSpacing:0.5}}>Password</div>
+          <input value={pw} onChange={e=>setPw(e.target.value)} type={showPw?"text":"password"}
+            placeholder="Enter password" style={{...inp,paddingRight:42}}
+            onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}
+            onKeyDown={e=>{if(e.key==="Enter"&&tab==="login")doLogin();}}/>
+          <button onClick={()=>setShowPw(s=>!s)} style={{position:"absolute",right:12,top:32,background:"none",border:"none",cursor:"pointer",fontSize:17,color:C.txtLight}}>
+            {showPw?"🙈":"👁️"}
+          </button>
+        </div>
+        {tab==="signup"&&(
+          <div style={{marginBottom:22}}>
+            <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:6,textTransform:"uppercase",letterSpacing:0.5}}>Confirm Password</div>
+            <input value={confirmPw} onChange={e=>setConfirmPw(e.target.value)} type="password"
+              placeholder="Confirm password" style={inp}
+              onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}/>
+          </div>
+        )}
+        <Btn label={tab==="login"?"Login →":"Create Account →"} onClick={tab==="login"?doLogin:doSignup} loading={loading} full/>
+        {tab==="signup"&&(
+          <div style={{marginTop:12,fontSize:12,color:C.txtLight,textAlign:"center",lineHeight:1.7,padding:"0 4px"}}>
+            First signup becomes <strong>Admin</strong>. Share your ID &amp; password with teammates — they login directly without signing up.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Home Screen ────────────────────────────────────────────────
+function HomeScreen({user, navigate}) {
+  const wards=getWards();
+  const patients=getPatients();
+  const myWards=Object.values(wards).filter(w=>w.ownerId===user.userId);
+  const myPts=Object.values(patients).filter(p=>myWards.some(w=>w.id===p.wardId));
+  const critical=myPts.filter(p=>p.clinicalStatus==="critical").length;
+
+  return (
+    <div style={{padding:16}}>
+      <div style={{background:`linear-gradient(135deg,${C.primary},${C.accent})`,borderRadius:16,padding:20,color:"#fff",marginBottom:20}}>
+        <div style={{fontSize:12,opacity:0.75,marginBottom:3}}>Welcome back,</div>
+        <div style={{fontSize:22,fontWeight:800,fontFamily:"DM Serif Display,serif"}}>@{user.displayId||user.userId}</div>
+        <div style={{fontSize:11,opacity:0.6,marginTop:2}}>{fmtDT()}</div>
+        <div style={{display:"flex",gap:10,marginTop:16,flexWrap:"wrap"}}>
+          {[
+            {val:myWards.length,label:"Wards"},
+            {val:myPts.length,label:"Patients"},
+            {val:critical,label:"Critical"},
+          ].map(s=>(
+            <div key={s.label} style={{background:"rgba(255,255,255,0.18)",borderRadius:10,padding:"10px 16px",textAlign:"center",minWidth:60}}>
+              <div style={{fontSize:22,fontWeight:800}}>{s.val}</div>
+              <div style={{fontSize:10,opacity:0.8}}>{s.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div style={{fontSize:11,fontWeight:700,color:C.txtLight,letterSpacing:1,textTransform:"uppercase",marginBottom:12}}>Quick Access</div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:20}}>
+        {[
+          {icon:"🏥",label:"Ward Matrix",screen:"wardMatrix",color:C.primary},
+          {icon:"ℹ️",label:"About",screen:"about",color:C.accent},
+        ].map(it=>(
+          <Card key={it.screen} onClick={()=>navigate(it.screen)} style={{textAlign:"center",padding:20,cursor:"pointer"}}>
+            <div style={{fontSize:30,marginBottom:8}}>{it.icon}</div>
+            <div style={{fontSize:14,fontWeight:700,color:it.color}}>{it.label}</div>
+          </Card>
+        ))}
+      </div>
+      {myPts.length>0&&(
+        <>
+          <div style={{fontSize:11,fontWeight:700,color:C.txtLight,letterSpacing:1,textTransform:"uppercase",marginBottom:12}}>Recent Patients</div>
+          {myPts.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)).slice(0,4).map(p=>{
+            const st=STATUS[p.clinicalStatus]||STATUS.stable;
+            return (
+              <Card key={p.id} style={{marginBottom:10}} accent={st.color}
+                onClick={()=>navigate("patientPage",{wardId:p.wardId,patientId:p.id})}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div>
+                    <div style={{fontWeight:700,color:C.txt,fontSize:15}}>{p.name||"Unnamed"}</div>
+                    <div style={{fontSize:12,color:C.txtLight,marginTop:2}}>Bed {p.bedNo} · {p.age}{p.age?"/":""}{p.sex} · {wards[p.wardId]?.name||""}</div>
+                  </div>
+                  <StatusBadge status={p.clinicalStatus}/>
+                </div>
+              </Card>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Admin Dashboard ────────────────────────────────────────────
+function AdminDashScreen({user, navigate}) {
+  const users=getUsers();
+  const wards=getWards();
+  const patients=getPatients();
+  const teamUsers=Object.values(users).filter(u=>!u.isAdmin);
+
+  return (
+    <div style={{padding:16}}>
+      <div style={{background:`linear-gradient(135deg,${C.primary},${C.primaryMid})`,borderRadius:16,padding:20,color:"#fff",marginBottom:20}}>
+        <div style={{fontSize:12,opacity:0.75}}>Admin · Birds Eye View</div>
+        <div style={{fontSize:22,fontWeight:800,fontFamily:"DM Serif Display,serif",marginTop:2}}>All Teams</div>
+        <div style={{display:"flex",gap:10,marginTop:14,flexWrap:"wrap"}}>
+          {[
+            {val:teamUsers.length,label:"Teams"},
+            {val:Object.values(wards).length,label:"Wards"},
+            {val:Object.values(patients).length,label:"Patients"},
+          ].map(s=>(
+            <div key={s.label} style={{background:"rgba(255,255,255,0.18)",borderRadius:10,padding:"10px 16px",textAlign:"center"}}>
+              <div style={{fontSize:22,fontWeight:800}}>{s.val}</div>
+              <div style={{fontSize:10,opacity:0.8}}>{s.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {teamUsers.length===0?(
+        <Card style={{textAlign:"center",padding:40}}>
+          <div style={{fontSize:36,marginBottom:8}}>👥</div>
+          <div style={{color:C.txtLight}}>No team accounts yet</div>
+        </Card>
+      ):(
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          {teamUsers.map(u=>{
+            const uWards=Object.values(wards).filter(w=>w.ownerId===u.userId);
+            const uPts=Object.values(patients).filter(p=>uWards.some(w=>w.id===p.wardId));
+            const crit=uPts.filter(p=>p.clinicalStatus==="critical").length;
+            return (
+              <Card key={u.userId} onClick={()=>navigate("wardMatrix",{adminViewUser:u.userId})} style={{cursor:"pointer"}}>
+                <div style={{fontSize:26,marginBottom:6}}>👤</div>
+                <div style={{fontWeight:800,color:C.primary,fontSize:15}}>@{u.displayId||u.userId}</div>
+                <div style={{fontSize:11,color:C.txtLight,marginTop:3}}>{uWards.length} wards · {uPts.length} pts</div>
+                {crit>0&&<div style={{fontSize:11,color:C.critical,fontWeight:700,marginTop:4}}>🔴 {crit} critical</div>}
+                <div style={{fontSize:11,color:C.primaryMid,fontWeight:700,marginTop:6}}>View →</div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+      <div style={{marginTop:20}}>
+        <Btn label="🏥 My Ward Matrix" onClick={()=>navigate("wardMatrix")} full/>
+      </div>
+    </div>
+  );
+}
+
+// ── Ward Matrix ────────────────────────────────────────────────
+function WardMatrixScreen({user, navigate, showToast, setDeleteModal}) {
+  const [data, setData] = useState(()=>getWards());
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [, setRev] = useState(0);
+
+  // Check if admin is viewing another user's wards
+  const viewUserId = navigate.adminViewUser || user.userId;
+  const myWards = Object.values(data).filter(w => user.isAdmin || w.ownerId === user.userId);
+
+  const refresh = () => { setData(getWards()); setRev(r=>r+1); };
+
+  const addWard = () => {
+    if(!newName.trim()){showToast("Enter a ward name","error");return;}
+    const id=uid();
+    const w={id,name:newName.trim(),ownerId:user.userId,createdAt:fmtDT(),ptCount:0};
+    const updated={...data,[id]:w};
+    saveWards(updated); setData(updated); setNewName(""); setAdding(false);
+    showToast("Ward added!");
+  };
+
+  const deleteWard = (w) => {
+    setDeleteModal({
+      title:w.name,
+      onConfirm:()=>{
+        const updated={...data}; delete updated[w.id];
+        const pts=getPatients();
+        Object.keys(pts).forEach(k=>{if(pts[k].wardId===w.id)delete pts[k];});
+        savePatients(pts); saveWards(updated); setData(updated);
+        showToast("Ward deleted");
+      }
+    });
+  };
+
+  const updateWardName = (id, name) => {
+    const updated={...data,[id]:{...data[id],name}};
+    saveWards(updated); setData(updated);
+  };
+
+  const patients=getPatients();
+
+  return (
+    <div style={{padding:16}}>
+      {adding?(
+        <Card style={{marginBottom:16}}>
+          <div style={{fontSize:14,fontWeight:700,color:C.txt,marginBottom:10}}>New Ward</div>
+          <input value={newName} onChange={e=>setNewName(e.target.value)} placeholder="e.g. 5N, ICU, Medical, Surgery"
+            autoFocus style={{width:"100%",border:`1.5px solid ${C.primaryMid}`,borderRadius:9,
+              padding:"11px 13px",fontSize:15,outline:"none",boxSizing:"border-box",
+              fontFamily:"inherit",marginBottom:12,color:C.txt}}/>
+          <div style={{display:"flex",gap:10}}>
+            <Btn label="Cancel" onClick={()=>setAdding(false)} outline full/>
+            <Btn label="Add Ward" onClick={addWard} full/>
+          </div>
+        </Card>
+      ):(
+        <button onClick={()=>setAdding(true)} style={{width:"100%",background:C.primaryLight,color:C.primary,
+          border:`1.5px dashed ${C.primaryMid}`,borderRadius:12,padding:14,fontSize:14,
+          fontWeight:700,cursor:"pointer",marginBottom:16,fontFamily:"inherit"}}>
+          + Add Ward
+        </button>
+      )}
+
+      {myWards.length===0?(
+        <Card style={{textAlign:"center",padding:48}}>
+          <div style={{fontSize:40,marginBottom:10}}>🏥</div>
+          <div style={{color:C.txtLight,fontSize:15}}>No wards yet. Add your first ward above.</div>
+        </Card>
+      ):(
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
+          {myWards.map(w=>{
+            const ptCnt=Object.values(patients).filter(p=>p.wardId===w.id).length;
+            return (
+              <div key={w.id} style={{position:"relative"}}>
+                <Card onClick={()=>navigate("patientMatrix",{wardId:w.id})} style={{textAlign:"center",padding:"14px 8px",cursor:"pointer"}}>
+                  <div style={{fontSize:15,fontWeight:800,color:C.primary,marginBottom:4}}>
+                    <InlineEdit value={w.name} onChange={v=>updateWardName(w.id,v)}
+                      textStyle={{fontSize:15,fontWeight:800,color:C.primary,textAlign:"center"}}
+                      placeholder="Ward"/>
+                  </div>
+                  <div style={{fontSize:26,fontWeight:800,color:C.txt}}>{ptCnt}</div>
+                  <div style={{fontSize:10,color:C.txtLight}}>patients</div>
+                </Card>
+                <button onClick={e=>{e.stopPropagation();deleteWard(w);}}
+                  style={{position:"absolute",top:-7,right:-7,width:22,height:22,borderRadius:"50%",
+                    background:C.red,color:"#fff",border:"2px solid #fff",cursor:"pointer",
+                    fontSize:13,display:"flex",alignItems:"center",justifyContent:"center",
+                    fontWeight:800,zIndex:5}}>×</button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Patient Matrix ─────────────────────────────────────────────
+function PatientMatrixScreen({wardId, user, navigate, showToast, setDeleteModal}) {
+  const [patients, setPatData] = useState(()=>getPatients());
+  const wards=getWards();
+  const ward=wards[wardId];
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({bedNo:"",name:"",age:"",sex:"M"});
+
+  const wardPts=Object.values(patients).filter(p=>p.wardId===wardId)
+    .sort((a,b)=>(String(a.bedNo)||"").localeCompare(String(b.bedNo)||"",undefined,{numeric:true}));
+
+  const addPt = () => {
+    if(!form.bedNo.trim()){showToast("Enter bed number","error");return;}
+    const id=uid();
+    const pt={
+      id,wardId,bedNo:form.bedNo.trim(),name:form.name.trim(),age:form.age,sex:form.sex,
+      clinicalStatus:"stable",diagnosis:[""],vitals:{},progressNotes:[],
+      medications:"",investigations:"",consults:"",radiology:"",dischargeReason:"",
+      createdAt:fmtDT(),updatedAt:Date.now(),
+    };
+    const updated={...patients,[id]:pt};
+    savePatients(updated); setPatData(updated);
+    setForm({bedNo:"",name:"",age:"",sex:"M"}); setAdding(false);
+    showToast("Patient added!");
+  };
+
+  const deletePt = (p) => {
+    setDeleteModal({
+      title:p.name||`Bed ${p.bedNo}`,
+      onConfirm:()=>{
+        const updated={...patients}; delete updated[p.id];
+        savePatients(updated); setPatData(updated);
+        showToast("Patient removed");
+      }
+    });
+  };
+
+  const inp={width:"100%",border:`1.5px solid ${C.border}`,borderRadius:9,padding:"9px 11px",fontSize:14,outline:"none",boxSizing:"border-box",fontFamily:"inherit",color:C.txt};
+
+  return (
+    <div style={{padding:16}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
+        <div>
+          <div style={{fontSize:21,fontWeight:800,color:C.primary,fontFamily:"DM Serif Display,serif"}}>{ward?.name||"Ward"}</div>
+          <div style={{fontSize:12,color:C.txtLight}}>{wardPts.length} patient{wardPts.length!==1?"s":""}</div>
+        </div>
+        <Btn label="+ Patient" onClick={()=>setAdding(true)} small/>
+      </div>
+
+      {adding&&(
+        <Card style={{marginBottom:16}}>
+          <div style={{fontSize:14,fontWeight:700,color:C.txt,marginBottom:12}}>Add Patient</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+            <div>
+              <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:4,textTransform:"uppercase"}}>Bed No.</div>
+              <input value={form.bedNo} onChange={e=>setForm(f=>({...f,bedNo:e.target.value}))} placeholder="1, 2A..." style={inp}
+                onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}/>
+            </div>
+            <div>
+              <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:4,textTransform:"uppercase"}}>Age</div>
+              <input value={form.age} onChange={e=>setForm(f=>({...f,age:e.target.value}))} placeholder="Age" type="number" style={inp}
+                onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}/>
+            </div>
+          </div>
+          <div style={{marginBottom:10}}>
+            <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:4,textTransform:"uppercase"}}>Patient Name</div>
+            <input value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="Mr./Mrs. Full Name" style={inp}
+              onFocus={e=>e.target.style.borderColor=C.primaryMid} onBlur={e=>e.target.style.borderColor=C.border}/>
+          </div>
+          <div style={{marginBottom:14}}>
+            <div style={{fontSize:11,color:C.txtLight,fontWeight:700,marginBottom:6,textTransform:"uppercase"}}>Sex</div>
+            <div style={{display:"flex",gap:8}}>
+              {["M","F","O"].map(s=>(
+                <button key={s} onClick={()=>setForm(f=>({...f,sex:s}))} style={{flex:1,padding:"8px",
+                  border:`1.5px solid ${form.sex===s?C.primary:C.border}`,
+                  background:form.sex===s?C.primaryLight:"#fff",
+                  color:form.sex===s?C.primary:C.txtMid,
+                  borderRadius:8,fontWeight:700,cursor:"pointer",fontSize:13,fontFamily:"inherit"}}>
+                  {s==="M"?"Male":s==="F"?"Female":"Other"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{display:"flex",gap:10}}>
+            <Btn label="Cancel" onClick={()=>setAdding(false)} outline full/>
+            <Btn label="Add Patient" onClick={addPt} full/>
+          </div>
+        </Card>
+      )}
+
+      {wardPts.length===0?(
+        <Card style={{textAlign:"center",padding:48}}>
+          <div style={{fontSize:38,marginBottom:10}}>🛏️</div>
+          <div style={{color:C.txtLight}}>No patients in this ward yet.</div>
+        </Card>
+      ):(
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}}>
+          {wardPts.map(p=>{
+            const st=STATUS[p.clinicalStatus]||STATUS.stable;
+            return (
+              <div key={p.id} style={{position:"relative"}}>
+                <Card onClick={()=>navigate("patientPage",{wardId,patientId:p.id})}
+                  style={{padding:"10px 8px",cursor:"pointer",borderTop:`3px solid ${st.color}`,background:st.bg}}>
+                  <div style={{fontSize:11,fontWeight:800,color:C.primary,marginBottom:2}}>Bed {p.bedNo}</div>
+                  <div style={{fontSize:12,fontWeight:700,color:C.txt,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",marginBottom:2}}>
+                    {p.name||"—"}
+                  </div>
+                  <div style={{fontSize:10,color:C.txtMid}}>{p.age}{p.age?"/":""}{p.sex}</div>
+                  <div style={{fontSize:9,color:st.color,fontWeight:700,marginTop:4,textTransform:"uppercase",letterSpacing:0.3}}>{st.label}</div>
+                </Card>
+                <button onClick={e=>{e.stopPropagation();deletePt(p);}}
+                  style={{position:"absolute",top:-7,right:-7,width:20,height:20,borderRadius:"50%",
+                    background:C.red,color:"#fff",border:"2px solid #fff",cursor:"pointer",
+                    fontSize:12,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:800,zIndex:5}}>×</button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Patient Page ────────────────────────────────────────────────
+function PatientPageScreen({patientId, wardId, navigate, showToast, setDeleteModal}) {
+  const [patients, setPats] = useState(()=>getPatients());
+  const [tab, setTab] = useState("overview");
+  const [vitalsOpen, setVitalsOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const wards=getWards();
+  const pt=patients[patientId];
+  const ward=wards[wardId];
+
+  if(!pt) return <div style={{padding:20,textAlign:"center",color:C.txtLight,paddingTop:80}}>Patient not found.</div>;
+
+  const upd = (changes) => {
+    const updated={...patients,[patientId]:{...pt,...changes,updatedAt:Date.now()}};
+    savePatients(updated); setPats(updated);
+  };
+
+  const st=STATUS[pt.clinicalStatus]||STATUS.stable;
+
+  // Diagnosis helpers
+  const addDiag = () => upd({diagnosis:[...(pt.diagnosis||[""]),""]} );
+  const updDiag = (i,v) => { const d=[...(pt.diagnosis||[""])]; d[i]=v; upd({diagnosis:d}); };
+  const delDiag = (i) => {
+    const d=(pt.diagnosis||[""]).filter((_,idx)=>idx!==i);
+    upd({diagnosis:d.length?d:[""]});
+  };
+
+  // Progress note helpers
+  const addNote = () => {
+    const note={id:uid(),date:fmtD(),time:fmtT(),content:"",createdAt:Date.now()};
+    upd({progressNotes:[...(pt.progressNotes||[]),note]});
+  };
+  const copyPrev = () => {
+    const notes=pt.progressNotes||[];
+    if(!notes.length){showToast("No previous note to copy","error");return;}
+    const prev=notes[notes.length-1];
+    const note={id:uid(),date:fmtD(),time:fmtT(),content:prev.content,createdAt:Date.now()};
+    upd({progressNotes:[...notes,note]});
+    showToast("Copied from previous note");
+  };
+  const updNote = (id,content) => upd({progressNotes:(pt.progressNotes||[]).map(n=>n.id===id?{...n,content}:n)});
+  const delNote = (id) => {
+    setDeleteModal({title:"this progress note",onConfirm:()=>upd({progressNotes:(pt.progressNotes||[]).filter(n=>n.id!==id)})});
+  };
+
+  const TABS = [{id:"overview",label:"Overview"},{id:"progress",label:"Progress"},{id:"idm",label:"IDM"}];
+
+  return (
+    <div>
+      {/* Patient Header */}
+      <div style={{background:st.bg,borderBottom:`3px solid ${st.color}`,padding:"14px 16px",marginTop:0}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:10}}>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:18,fontWeight:800,color:C.txt,fontFamily:"DM Serif Display,serif",marginBottom:4}}>
+              <InlineEdit value={pt.name} onChange={v=>upd({name:v})} placeholder="Patient Name"
+                textStyle={{fontSize:18,fontWeight:800,color:C.txt}}/>
+            </div>
+            <div style={{fontSize:12,color:C.txtMid,display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+              <span><InlineEdit value={pt.age} onChange={v=>upd({age:v})} placeholder="Age" textStyle={{fontSize:12,color:C.txtMid}}/></span>
+              <span>/ {pt.sex}</span>
+              <span>·</span>
+              <span style={{fontWeight:600}}>Bed {pt.bedNo}</span>
+              <span>·</span>
+              <span style={{color:C.primary,fontWeight:600}}>{ward?.name}</span>
+            </div>
+            <div style={{fontSize:11,color:C.txtLight,marginTop:4}}>
+              Admitted: <InlineEdit value={pt.admissionDate} onChange={v=>upd({admissionDate:v})} placeholder={fmtD()} textStyle={{fontSize:11,color:C.txtLight}}/>
+            </div>
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:7,alignItems:"flex-end",flexShrink:0}}>
+            <StatusBadge status={pt.clinicalStatus} onClick={()=>setStatusOpen(true)}/>
+            <button onClick={()=>setVitalsOpen(true)} style={{background:C.primary,color:"#fff",border:"none",
+              borderRadius:8,padding:"5px 12px",fontSize:11,fontWeight:700,cursor:"pointer",
+              display:"flex",alignItems:"center",gap:4,fontFamily:"inherit"}}>
+              📊 Vitals
+            </button>
+          </div>
+        </div>
+        {pt.vitals?.pr&&(
+          <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
+            {[
+              ["PR",pt.vitals.pr,"bpm"],
+              ["BP",pt.vitals.bp,"mmHg"],
+              ["SpO₂",pt.vitals.spo2,"%"],
+              ["RR",pt.vitals.rr,"cpm"],
+            ].filter(x=>x[1]).map(([l,v,u])=>(
+              <div key={l} style={{background:"rgba(255,255,255,0.7)",borderRadius:8,padding:"3px 8px",fontSize:11}}>
+                <span style={{color:C.txtLight,fontWeight:600}}>{l} </span>
+                <span style={{fontWeight:800,color:C.txt}}>{v}</span>
+                <span style={{color:C.txtLight}}> {u}</span>
+              </div>
+            ))}
+            {pt.vitals.updatedAt&&<div style={{fontSize:10,color:C.txtLight,alignSelf:"center"}}>Updated {pt.vitals.updatedAt}</div>}
+          </div>
+        )}
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:"flex",background:C.card,borderBottom:`1px solid ${C.border}`,position:"sticky",top:54,zIndex:100}}>
+        {TABS.map(t=>(
+          <button key={t.id} onClick={()=>setTab(t.id)} style={{
+            flex:1,padding:"12px 6px",border:"none",
+            borderBottom:`3px solid ${tab===t.id?C.primary:"transparent"}`,
+            background:"none",color:tab===t.id?C.primary:C.txtMid,
+            fontWeight:700,cursor:"pointer",fontSize:13,fontFamily:"inherit",
+            transition:"color 0.15s",
+          }}>{t.label}</button>
+        ))}
+      </div>
+
+      {/* Tab Body */}
+      <div style={{padding:16}}>
+        {tab==="overview"&&(
+          <div>
+            {/* Diagnosis */}
+            <Card style={{marginBottom:14}}>
+              <SectionLabel text="Diagnosis" action={addDiag} actionLabel="Line"/>
+              {(pt.diagnosis||[""]).map((d,i)=>(
+                <div key={i} style={{display:"flex",gap:8,alignItems:"flex-start",marginBottom:8}}>
+                  <div style={{color:C.primary,fontWeight:700,minWidth:20,paddingTop:10,fontSize:13,flexShrink:0}}>{i+1}.</div>
+                  <div style={{flex:1}}>
+                    <AutoTextarea value={d} onChange={v=>updDiag(i,v)} placeholder={`Diagnosis ${i+1}`} minRows={1}/>
+                  </div>
+                  {(pt.diagnosis||[]).length>1&&(
+                    <button onClick={()=>delDiag(i)} style={{background:C.redBg,color:C.red,border:"none",borderRadius:6,padding:"6px 8px",cursor:"pointer",fontSize:14,flexShrink:0,marginTop:4}}>×</button>
+                  )}
+                </div>
+              ))}
+            </Card>
+            {/* Investigations */}
+            <Card style={{marginBottom:14}}>
+              <SectionLabel text="Investigations"/>
+              <AutoTextarea value={pt.investigations} onChange={v=>upd({investigations:v})}
+                placeholder="Lab values, significant findings, trends..." minRows={3}/>
+            </Card>
+            {/* Medications */}
+            <Card style={{marginBottom:14}}>
+              <SectionLabel text="Medications"/>
+              <AutoTextarea value={pt.medications} onChange={v=>upd({medications:v})}
+                placeholder="Antibiotics, antiplatelets, diuretics, anticoagulants..." minRows={3}/>
+            </Card>
+            {/* Consults */}
+            <Card style={{marginBottom:14}}>
+              <SectionLabel text="Consults / Procedures"/>
+              <AutoTextarea value={pt.consults} onChange={v=>upd({consults:v})}
+                placeholder="Surgical consult, specialty referrals, procedures done..." minRows={2}/>
+            </Card>
+            {/* Radiology */}
+            <Card style={{marginBottom:14}}>
+              <SectionLabel text="Radiology / ECG / Endoscopy"/>
+              <AutoTextarea value={pt.radiology} onChange={v=>upd({radiology:v})}
+                placeholder="Imaging reports, ECG findings, endoscopy results..." minRows={2}/>
+            </Card>
+          </div>
+        )}
+
+        {tab==="progress"&&(
+          <div>
+            <div style={{display:"flex",gap:10,marginBottom:16}}>
+              <Btn label="+ New Note" onClick={addNote} full/>
+              <Btn label="📋 Copy Prev" onClick={copyPrev} outline full color={C.accent}/>
+            </div>
+            {!(pt.progressNotes||[]).length?(
+              <Card style={{textAlign:"center",padding:40}}>
+                <div style={{fontSize:32,marginBottom:8}}>📝</div>
+                <div style={{color:C.txtLight}}>No progress notes yet</div>
+              </Card>
+            ):(
+              [...(pt.progressNotes||[])].reverse().map(n=>(
+                <Card key={n.id} style={{marginBottom:12}} accent={C.accent}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                    <div style={{fontSize:12,fontWeight:700,color:C.accent}}>{n.date} {n.time}</div>
+                    <button onClick={()=>delNote(n.id)} style={{background:C.redBg,color:C.red,border:"none",borderRadius:6,padding:"3px 10px",cursor:"pointer",fontSize:12,fontFamily:"inherit",fontWeight:600}}>Delete</button>
+                  </div>
+                  <AutoTextarea value={n.content} onChange={v=>updNote(n.id,v)} placeholder="Write progress note here..." minRows={3}/>
+                </Card>
+              ))
+            )}
+          </div>
+        )}
+
+        {tab==="idm"&&(
+          <IDMTab pt={pt} ward={ward} upd={upd} showToast={showToast}/>
+        )}
+      </div>
+
+      {/* Vitals Modal */}
+      {vitalsOpen&&<VitalsModal pt={pt} onSave={v=>{upd({vitals:v});setVitalsOpen(false);showToast("Vitals saved!");}} onClose={()=>setVitalsOpen(false)}/>}
+
+      {/* Status Picker */}
+      {statusOpen&&<StatusPicker current={pt.clinicalStatus} onChange={v=>upd({clinicalStatus:v})} onClose={()=>setStatusOpen(false)}/>}
+    </div>
+  );
+}
+
+// ── IDM Tab ────────────────────────────────────────────────────
+function IDMTab({pt, ward, upd, showToast}) {
+  const [idm, setIdm] = useState(pt.lastIdm||"");
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [dischReason, setDischReason] = useState(pt.dischargeReason||"");
+
+  const generate = async () => {
+    setLoading(true);
+    const info = `
+Patient: ${pt.name||"Unknown"}, ${pt.age||"?"}/${pt.sex||"?"}
+Ward: ${ward?.name||"?"}, Bed: ${pt.bedNo||"?"}
+Admitted: ${pt.admissionDate||"Not specified"}
+Clinical Status: ${STATUS[pt.clinicalStatus]?.label||"Stable"}
+Diagnosis: ${(pt.diagnosis||[]).filter(Boolean).join("; ")||"Not specified"}
+Investigations: ${pt.investigations||"None documented"}
+Medications: ${pt.medications||"None documented"}
+Consults/Procedures: ${pt.consults||"None documented"}
+Radiology/ECG/Endoscopy: ${pt.radiology||"None documented"}
+Vitals: PR ${pt.vitals?.pr||"?"} bpm, BP ${pt.vitals?.bp||"?"} mmHg, RR ${pt.vitals?.rr||"?"} cpm, SpO2 ${pt.vitals?.spo2||"?"}%, CBG ${pt.vitals?.cbg||"?"} mg/dL, Supports: ${pt.vitals?.supports||"None"}
+Discharge Reason: ${dischReason||"Not specified"}
+Latest Progress Note: ${(pt.progressNotes||[]).slice(-1)[0]?.content||"None"}
+    `.trim();
+
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          model:"claude-sonnet-4-20250514",
+          max_tokens:600,
+          messages:[{role:"user",content:`Generate a concise, professional Interim Discharge Memo (IDM) for this patient. Use exactly this format:\n\n"[Age/Sex], [Name] came with above complaints diagnosed as [diagnoses]. Necessary investigations done. Significant lab values: [mention key findings]. Patient was started with [antibiotics, antiplatelets, diuretics - list by class]. [Consults/surgery if applicable]. [Radiology/ECG/endoscopy findings if any]. PH: [current clinical status]. Now being discharged ([reason])."\n\nPatient data:\n${info}\n\nWrite only the IDM text, nothing else.`}]
+        })
+      });
+      const d=await res.json();
+      const text=d.content?.[0]?.text||"";
+      setIdm(text); upd({lastIdm:text,dischargeReason:dischReason});
+    } catch {
+      // Fallback generation
+      const diag=(pt.diagnosis||[]).filter(Boolean).join(", ")||"the presenting condition";
+      const text=`${pt.age||"?"}/${pt.sex||"?"}, ${pt.name||"patient"} came with above complaints diagnosed as ${diag}. Necessary investigations done.${pt.investigations?" Significant lab values: "+pt.investigations+".":""} Patient was started with ${pt.medications||"appropriate medications"}.${pt.consults?" "+pt.consults+".":""}${pt.radiology?" "+pt.radiology+".":""} PH: ${STATUS[pt.clinicalStatus]?.label||"Stable"}. Now being discharged${dischReason?" ("+dischReason+")":""}.`;
+      setIdm(text); upd({lastIdm:text,dischargeReason:dischReason});
+    }
+    setLoading(false);
+  };
+
+  const copy = () => {
+    const fallback = () => {
+      const el=document.createElement("textarea"); el.value=idm;
+      document.body.appendChild(el); el.select(); document.execCommand("copy");
+      document.body.removeChild(el);
+    };
+    (navigator.clipboard?.writeText(idm)||Promise.reject()).then(()=>{}).catch(fallback);
+    setCopied(true); showToast("Copied to clipboard!");
+    setTimeout(()=>setCopied(false),2500);
+  };
+
+  return (
+    <div>
+      <Card style={{marginBottom:14}}>
+        <SectionLabel text="Discharge Reason"/>
+        <AutoTextarea value={dischReason} onChange={v=>{setDischReason(v);upd({dischargeReason:v});}}
+          placeholder="Reason for discharge (clinical improvement, AMA, transfer...)" minRows={2}/>
+      </Card>
+      <button onClick={generate} disabled={loading} style={{width:"100%",background:loading?C.txtLight:C.primary,color:"#fff",
+        border:"none",borderRadius:12,padding:"13px",fontSize:15,fontWeight:700,
+        cursor:loading?"not-allowed":"pointer",marginBottom:16,fontFamily:"inherit",opacity:loading?0.7:1}}>
+        {loading?"Generating IDM…":idm?"🔄 Regenerate IDM":"📋 Generate IDM"}
+      </button>
+      {idm&&(
+        <Card accent={C.primary}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+            <div style={{fontSize:13,fontWeight:700,color:C.primary}}>Interim Discharge Memo</div>
+            <button onClick={copy} style={{
+              background:copied?C.stableBg:C.primaryLight,
+              color:copied?C.stable:C.primary,
+              border:"none",borderRadius:8,padding:"6px 14px",fontSize:13,
+              fontWeight:700,cursor:"pointer",fontFamily:"inherit",
+              transition:"all 0.2s",
+            }}>{copied?"✓ Copied!":"📋 Copy"}</button>
+          </div>
+          <div style={{fontSize:14,color:C.txt,lineHeight:1.8,whiteSpace:"pre-wrap"}}>{idm}</div>
+          <div style={{fontSize:11,color:C.txtLight,marginTop:10}}>Generated {fmtDT()}</div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ── About Screen ────────────────────────────────────────────────
+function AboutScreen() {
+  const features = [
+    "🏥 Multi-ward patient management",
+    "🎨 Clinical colour-coded status system (Stable/Guarded/Critical/Discharged)",
+    "📊 Real-time vitals monitoring with popup entry",
+    "📝 Daily progress notes with copy-from-previous",
+    "📋 AI-powered Interim Discharge Memo (IDM) generation",
+    "👥 Multi-user simultaneous team access",
+    "🔒 Admin birds-eye view across all teams",
+    "⚡ Auto-save on every edit — no save button needed",
+    "🗑️ Double-confirmed permanent delete",
+    "📱 Mobile-first responsive design",
+  ];
+  const steps = [
+    "First signup creates the Admin account with master access",
+    "Create team accounts and share User ID + password with colleagues",
+    "Multiple team members can login with the same credentials simultaneously",
+    "Add wards from the Ward Matrix screen",
+    "Add patients to each ward and track their clinical status",
+    "Tap any patient card to view and edit full clinical data",
+    "Use the IDM tab to auto-generate discharge summaries",
+    "Admin can view all teams and their patients from the dashboard",
+  ];
+  return (
+    <div style={{padding:16}}>
+      <Card style={{textAlign:"center",marginBottom:16,padding:28}}>
+        <div style={{fontSize:52,marginBottom:14}}>🏥</div>
+        <div style={{fontSize:22,fontWeight:800,color:C.primary,fontFamily:"DM Serif Display,serif",marginBottom:6}}>Patient Tracker</div>
+        <div style={{fontSize:13,color:C.txtMid,marginBottom:4}}>Clinical Ward Management System</div>
+        <div style={{fontSize:12,color:C.txtLight}}>Version 1.0.0</div>
+      </Card>
+      <Card style={{marginBottom:14}}>
+        <div style={{fontSize:14,fontWeight:800,color:C.txt,marginBottom:10}}>Overview</div>
+        <div style={{fontSize:14,color:C.txtMid,lineHeight:1.8}}>
+          Patient Tracker is a clinical ward management system designed for healthcare teams working across multiple wards. It enables real-time patient tracking, clinical documentation, vitals monitoring, progress notes, and automated interim discharge memo generation — all in a clean, mobile-first interface accessible from any device.
+        </div>
+      </Card>
+      <Card style={{marginBottom:14}}>
+        <div style={{fontSize:14,fontWeight:800,color:C.txt,marginBottom:12}}>Features</div>
+        {features.map((f,i)=>(
+          <div key={i} style={{fontSize:13,color:C.txtMid,padding:"7px 0",borderBottom:i<features.length-1?`1px solid ${C.border}`:"none",lineHeight:1.5}}>{f}</div>
+        ))}
+      </Card>
+      <Card>
+        <div style={{fontSize:14,fontWeight:800,color:C.txt,marginBottom:12}}>How to Use</div>
+        {steps.map((s,i)=>(
+          <div key={i} style={{display:"flex",gap:10,padding:"7px 0",borderBottom:i<steps.length-1?`1px solid ${C.border}`:"none"}}>
+            <div style={{color:C.primary,fontWeight:800,minWidth:20,fontSize:13}}>{i+1}.</div>
+            <div style={{fontSize:13,color:C.txtMid,lineHeight:1.6}}>{s}</div>
+          </div>
+        ))}
+      </Card>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ROOT APP
+═══════════════════════════════════════════════════════════════ */
+function PatientTracker() {
+  const [user, setUser] = useState(null);
+  const [screen, setScreen] = useState("login");
+  const [navParams, setNavParams] = useState({});
+  const [history, setHistory] = useState([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [deleteModal, setDeleteModal] = useState(null);
+  const [rev, setRev] = useState(0); // increments on Firebase sync to trigger re-renders
+
+  useEffect(()=>{
+    const link=document.createElement("link"); link.rel="stylesheet"; link.href=FONT_URL;
+    document.head.appendChild(link);
+    const style=document.createElement("style");
+    style.textContent=`*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}body{margin:0;background:#F2F5FA;}@keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}`;
+    document.head.appendChild(style);
+    const s=getSession();
+    if(s){setUser(s);setScreen(s.isAdmin?"adminDash":"home");}
+
+    // ── Firebase real-time listeners ──────────────────────────────
+    const unsubUsers    = fbListen("users",    v=>{ if(v){lsSet("users",v);}    });
+    const unsubWards    = fbListen("wards",    v=>{ if(v){lsSet("wards",v);}    setRev(r=>r+1); });
+    const unsubPatients = fbListen("patients", v=>{ if(v){lsSet("patients",v);} setRev(r=>r+1); });
+    return ()=>{ unsubUsers(); unsubWards(); unsubPatients(); };
+  },[]);
+
+  const showToast = (msg, type="success") => {
+    setToast({msg,type});
+    setTimeout(()=>setToast(null),2500);
+  };
+
+  const navigate = (s, params={}) => {
+    setHistory(h=>[...h,{screen,params:navParams}]);
+    setNavParams(params); setScreen(s);
+    setMenuOpen(false); setUserMenuOpen(false);
+    window.scrollTo(0,0);
+  };
+
+  // Allow navigate to carry adminViewUser info
+  navigate.adminViewUser = navParams.adminViewUser;
+
+  const goBack = () => {
+    if(!history.length) return;
+    const prev=history[history.length-1];
+    setHistory(h=>h.slice(0,-1));
+    setScreen(prev.screen); setNavParams(prev.params||{});
+    window.scrollTo(0,0);
+  };
+
+  const logout = async () => {
+    await fbAuthSignOut();
+    clearSession(); setUser(null); setScreen("login");
+    setHistory([]); setNavParams({}); setUserMenuOpen(false);
+    showToast("Signed out");
+  };
+
+  const TITLES = {
+    home:"Patient Tracker", adminDash:"Admin Dashboard",
+    wardMatrix:"Ward Matrix", patientMatrix:"Patient Matrix",
+    patientPage:"Patient", about:"About",
+  };
+
+  const isHome = screen==="login"||screen==="home"||screen==="adminDash";
+
+  return (
+    <div style={{fontFamily:"'Plus Jakarta Sans', system-ui, sans-serif",background:C.bg,minHeight:"100vh",maxWidth:480,margin:"0 auto",position:"relative"}}>
+      {/* Header */}
+      {screen!=="login"&&(
+        <Header title={TITLES[screen]||"Patient Tracker"} onBack={goBack} isHome={isHome}
+          onMenu={()=>setMenuOpen(m=>!m)} onUserMenu={()=>setUserMenuOpen(m=>!m)}/>
+      )}
+
+      {/* Menus */}
+      {menuOpen&&<HamburgerMenu onNavigate={navigate} onClose={()=>setMenuOpen(false)} isAdmin={user?.isAdmin}/>}
+      {userMenuOpen&&<UserMenu user={user} onClose={()=>setUserMenuOpen(false)} onLogout={logout}/>}
+
+      {/* Delete Modal */}
+      {deleteModal&&<DeleteModal title={deleteModal.title} onConfirm={deleteModal.onConfirm} onClose={()=>setDeleteModal(null)}/>}
+
+      {/* Toast */}
+      {toast&&<Toast msg={toast.msg} type={toast.type}/>}
+
+      {/* Firebase sync indicator */}
+      {screen!=="login"&&(
+        <div style={{position:"fixed",top:54,right:8,zIndex:999,display:"flex",alignItems:"center",gap:4,
+          background:"rgba(255,255,255,0.9)",borderRadius:10,padding:"3px 8px",fontSize:10,
+          color:"#1B6E35",fontWeight:700,boxShadow:"0 1px 4px rgba(0,0,0,0.1)"}}>
+          <div style={{width:6,height:6,borderRadius:"50%",background:"#1B6E35",animation:"pulse 2s infinite"}}/>
+          LIVE SYNC
+        </div>
+      )}
+
+      {/* Content */}
+      <div style={{paddingTop:screen!=="login"?54:0,paddingBottom:screen!=="login"?60:0,minHeight:"100vh"}}>
+        {screen==="login"&&<LoginScreen onLogin={u=>{setUser(u);setScreen(u.isAdmin?"adminDash":"home");}} showToast={showToast}/>}
+        {screen==="home"&&<HomeScreen user={user} navigate={navigate}/>}
+        {screen==="adminDash"&&<AdminDashScreen user={user} navigate={navigate}/>}
+        {screen==="wardMatrix"&&<WardMatrixScreen user={user} navigate={navigate} showToast={showToast} setDeleteModal={setDeleteModal}/>}
+        {screen==="patientMatrix"&&<PatientMatrixScreen wardId={navParams.wardId} user={user} navigate={navigate} showToast={showToast} setDeleteModal={setDeleteModal}/>}
+        {screen==="patientPage"&&<PatientPageScreen patientId={navParams.patientId} wardId={navParams.wardId} navigate={navigate} showToast={showToast} setDeleteModal={setDeleteModal}/>}
+        {screen==="about"&&<AboutScreen/>}
+      </div>
+
+      {/* Bottom Bar */}
+      {screen!=="login"&&<BottomBar/>}
+    </div>
+  );
+}
+
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<PatientTracker />);
+
+    // Hide splash after app loads
+    setTimeout(() => {
+      const splash = document.getElementById('splash');
+      if (splash) { splash.classList.add('hide'); setTimeout(() => splash.remove(), 500); }
+    }, 1800);
+  </script>
+</body>
+</html>
